@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    
+    <meta name="theme-color" content="#000000">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>QR Scanner</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+
+    <style>
+        :root {
+            --bg-color: #000;
+            --primary: #0A84FF;
+            --surface: #1C1C1E;
+            --text: #FFF;
+            --mask-color: rgba(0, 0, 0, 0.6);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text);
+            overscroll-behavior-y: none; /* Prevent pull-to-refresh bounce */
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* --- Video Feed & Canvas --- */
+        #video-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        #camera-feed {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            background-color: #000;
+        }
+
+        #scan-canvas {
+            display: none; /* Used internally by jsQR */
+        }
+
+        /* --- Viewfinder Overlay --- */
+        #viewfinder {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+            pointer-events: none; /* Let clicks pass through */
+        }
+
+        .mask {
+            flex: 1;
+            background: var(--mask-color);
+        }
+
+        .middle-row {
+            display: flex;
+            height: 250px;
+        }
+
+        .cutout {
+            width: 250px;
+            height: 250px;
+            position: relative;
+            box-shadow: 0 0 0 2px rgba(255,255,255,0.2) inset;
+            border-radius: 16px;
+        }
+
+        /* Scanning Animation */
+        .scan-line {
+            width: 100%;
+            height: 2px;
+            background: #34C759;
+            box-shadow: 0 0 8px #34C759;
+            position: absolute;
+            top: 0;
+            animation: scan 2s infinite linear alternate;
+            display: none; 
+        }
+
+        @keyframes scan {
+            0% { top: 0; }
+            100% { top: 100%; }
+        }
+
+        /* --- UI Screens --- */
+        .screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 20;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: var(--bg-color);
+            padding: 24px;
+            text-align: center;
+            transition: opacity 0.3s ease;
+        }
+
+        .screen.hidden {
+            display: none;
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        h1 { margin-bottom: 12px; font-size: 24px; }
+        p { color: #A1A1A6; margin-bottom: 24px; line-height: 1.5; max-width: 320px; }
+
+        /* --- Buttons --- */
+        button {
+            background: var(--primary);
+            color: white;
+            border: none;
+            padding: 16px 32px;
+            font-size: 16px;
+            font-weight: 600;
+            border-radius: 12px;
+            cursor: pointer;
+            width: 100%;
+            max-width: 300px;
+            transition: opacity 0.2s;
+            margin-bottom: 12px;
+            pointer-events: auto;
+        }
+
+        button:active { opacity: 0.8; }
+        
+        button.secondary {
+            background: #3A3A3C;
+        }
+
+        /* --- Bottom Controls --- */
+        #bottom-controls {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            padding: 24px;
+            padding-bottom: calc(24px + env(safe-area-inset-bottom));
+            z-index: 15;
+            display: flex;
+            justify-content: center;
+            pointer-events: none;
+        }
+
+        /* --- Bottom Sheet Modal --- */
+        #bottom-sheet {
+            position: absolute;
+            bottom: -100%;
+            left: 0;
+            width: 100%;
+            background: var(--surface);
+            border-radius: 24px 24px 0 0;
+            padding: 24px;
+            padding-bottom: calc(24px + env(safe-area-inset-bottom));
+            z-index: 30;
+            transition: bottom 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.1);
+            box-shadow: 0 -4px 24px rgba(0,0,0,0.5);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        #bottom-sheet.active { bottom: 0; }
+
+        .sheet-handle {
+            width: 40px;
+            height: 5px;
+            background: #555;
+            border-radius: 3px;
+            margin: 0 auto 20px auto;
+        }
+
+        #result-type { font-size: 14px; color: var(--primary); font-weight: 600; text-transform: uppercase; margin-bottom: 8px; align-self: flex-start;}
+        #result-text { font-size: 18px; word-break: break-all; margin-bottom: 24px; align-self: flex-start; width: 100%;}
+
+        #file-input { display: none; }
+    </style>
+</head>
+<body>
+
+    <div id="video-container">
+        <video id="camera-feed" playsinline muted autoplay></video>
+        <canvas id="scan-canvas"></canvas>
+    </div>
+
+    <div id="viewfinder">
+        <div class="mask"></div>
+        <div class="middle-row">
+            <div class="mask"></div>
+            <div class="cutout">
+                <div class="scan-line" id="scan-line"></div>
+            </div>
+            <div class="mask"></div>
+        </div>
+        <div class="mask"></div>
+    </div>
+
+    <div id="bottom-controls">
+        <button class="secondary" onclick="document.getElementById('file-input').click()">Upload Image</button>
+        <input type="file" id="file-input" accept="image/*" onchange="handleImageUpload(event)">
+    </div>
+
+    <div id="start-screen" class="screen">
+        <h1>QR Scanner</h1>
+        <p>Tap below to allow camera access and start scanning instantly.</p>
+        <button onclick="startCamera()">Start Scanning</button>
+        <button class="secondary" onclick="document.getElementById('file-input').click()">Upload from Gallery</button>
+    </div>
+
+    <div id="error-screen" class="screen hidden">
+        <h1>Camera Blocked</h1>
+        <p>We cannot access your camera. Please allow access in your browser settings (🔒) and refresh, or upload an image.</p>
+        <button onclick="window.location.reload()">Refresh Page</button>
+        <button class="secondary" onclick="document.getElementById('file-input').click()">Upload from Gallery</button>
+    </div>
+
+    <div id="bottom-sheet">
+        <div class="sheet-handle" onclick="closeSheet()"></div>
+        <div id="result-type">Link</div>
+        <div id="result-text">https://example.com</div>
+        <button id="action-btn">Open Link</button>
+        <button class="secondary" id="copy-btn">Copy to Clipboard</button>
+    </div>
+
+    <script>
+        // DOM Elements
+        const video = document.getElementById('camera-feed');
+        const canvasElement = document.getElementById('scan-canvas');
+        const canvas = canvasElement.getContext('2d', { willReadFrequently: true });
+        
+        const startScreen = document.getElementById('start-screen');
+        const errorScreen = document.getElementById('error-screen');
+        const scanLine = document.getElementById('scan-line');
+        const bottomSheet = document.getElementById('bottom-sheet');
+        
+        const resultTypeEl = document.getElementById('result-type');
+        const resultTextEl = document.getElementById('result-text');
+        const actionBtn = document.getElementById('action-btn');
+        const copyBtn = document.getElementById('copy-btn');
+
+        let scanning = false;
+        let streamRef = null;
+
+        // --- 0. Proactive Permissions Check ---
+        async function checkCameraPermissions() {
+            try {
+                const permissionStatus = await navigator.permissions.query({ name: 'camera' });
+
+                if (permissionStatus.state === 'granted') {
+                    // Bypass start screen
+                    startCamera();
+                } else if (permissionStatus.state === 'denied') {
+                    // Show error screen immediately
+                    startScreen.classList.add('hidden');
+                    errorScreen.classList.remove('hidden');
+                }
+
+                // Listen for live setting changes
+                permissionStatus.onchange = () => {
+                    if (permissionStatus.state === 'granted') {
+                        errorScreen.classList.add('hidden');
+                        startCamera();
+                    } else if (permissionStatus.state === 'denied') {
+                        stopCamera();
+                        startScreen.classList.add('hidden');
+                        errorScreen.classList.remove('hidden');
+                    }
+                };
+            } catch (error) {
+                console.log("Permissions API check skipped (not supported). Falling back to manual prompt.");
+            }
+        }
+
+        // --- 1. Camera Initialization ---
+        async function startCamera() {
+            try {
+                streamRef = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: "environment" }
+                });
+                video.srcObject = streamRef;
+                video.setAttribute("playsinline", true); // Crucial for iOS Safari
+                video.play();
+                
+                requestAnimationFrame(tick);
+                
+                startScreen.classList.add('hidden');
+                errorScreen.classList.add('hidden');
+                scanLine.style.display = 'block';
+                scanning = true;
+            } catch (err) {
+                console.error("Camera access denied or failed:", err);
+                startScreen.classList.add('hidden');
+                errorScreen.classList.remove('hidden');
+            }
+        }
+
+        function stopCamera() {
+            scanning = false;
+            scanLine.style.display = 'none';
+            if (streamRef) {
+                streamRef.getTracks().forEach(track => track.stop());
+            }
+        }
+
+        // --- 2. Scanning Loop ---
+        function tick() {
+            if (video.readyState === video.HAVE_ENOUGH_DATA && scanning) {
+                canvasElement.height = video.videoHeight;
+                canvasElement.width = video.videoWidth;
+                
+                // Draw video frame to hidden canvas
+                canvas.drawImage(video, 0, 0, canvasElement.width, canvasElement.height);
+                
+                // Extract image data
+                const imageData = canvas.getImageData(0, 0, canvasElement.width, canvasElement.height);
+                
+                // Decode using jsQR
+                const code = jsQR(imageData.data, imageData.width, imageData.height, {
+                    inversionAttempts: "dontInvert",
+                });
+
+                if (code) {
+                    handleScanResult(code.data);
+                }
+            }
+            if (scanning) {
+                requestAnimationFrame(tick);
+            }
+        }
+
+        // --- 3. Result Handler & Action Router ---
+        function handleScanResult(data) {
+            scanning = false; 
+            scanLine.style.display = 'none'; 
+            
+            // Haptic Feedback 
+            if (navigator.vibrate) navigator.vibrate(200);
+
+            resultTextEl.innerText = data;
+
+            // Simple Parsing Logic
+            if (data.startsWith('http://') || data.startsWith('https://')) {
+                resultTypeEl.innerText = "Web Link";
+                actionBtn.innerText = "Open Link";
+                actionBtn.style.display = 'block';
+                actionBtn.onclick = () => window.open(data, '_blank', 'noopener,noreferrer');
+            } else if (data.startsWith('tel:')) {
+                resultTypeEl.innerText = "Phone Number";
+                actionBtn.innerText = "Call Number";
+                actionBtn.style.display = 'block';
+                actionBtn.onclick = () => window.location.href = data;
+            } else if (data.startsWith('mailto:')) {
+                resultTypeEl.innerText = "Email Address";
+                actionBtn.innerText = "Send Email";
+                actionBtn.style.display = 'block';
+                actionBtn.onclick = () => window.location.href = data;
+            } else if (data.startsWith('sms:') || data.startsWith('smsto:')) {
+                resultTypeEl.innerText = "SMS Message";
+                actionBtn.innerText = "Send Text";
+                actionBtn.style.display = 'block';
+                actionBtn.onclick = () => window.location.href = data;
+            } else {
+                resultTypeEl.innerText = "Text / Data";
+                actionBtn.style.display = 'none'; // Hide primary button for plain text
+            }
+
+            // Setup Copy Fallback
+            copyBtn.onclick = async () => {
+                try {
+                    await navigator.clipboard.writeText(data);
+                    const originalText = copyBtn.innerText;
+                    copyBtn.innerText = "Copied!";
+                    setTimeout(() => { 
+                        copyBtn.innerText = originalText; 
+                        closeSheet(); 
+                    }, 1500);
+                } catch (err) {
+                    alert("Copy failed. Please select the text and copy manually.");
+                }
+            };
+
+            // Animate sheet up
+            bottomSheet.classList.add('active');
+        }
+
+        // --- 4. UI Reset ---
+        function closeSheet() {
+            bottomSheet.classList.remove('active');
+            
+            // Resume scanning after a short cooldown
+            setTimeout(() => {
+                if (!errorScreen.classList.contains('hidden') || !startScreen.classList.contains('hidden')) return;
+                scanning = true;
+                scanLine.style.display = 'block';
+                requestAnimationFrame(tick);
+            }, 800);
+        }
+
+        // Handle Swipe Down to close
+        let touchStartY = 0;
+        bottomSheet.addEventListener('touchstart', e => touchStartY = e.changedTouches[0].screenY, {passive: true});
+        bottomSheet.addEventListener('touchend', e => {
+            if (e.changedTouches[0].screenY - touchStartY > 50) closeSheet();
+        });
+
+        // --- 5. Image Upload Fallback ---
+        function handleImageUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    canvasElement.width = img.width;
+                    canvasElement.height = img.height;
+                    canvas.drawImage(img, 0, 0, img.width, img.height);
+                    
+                    const imageData = canvas.getImageData(0, 0, img.width, img.height);
+                    const code = jsQR(imageData.data, imageData.width, imageData.height);
+                    
+                    if (code) {
+                        handleScanResult(code.data);
+                    } else {
+                        alert("We couldn't detect a QR code in that image. Please try another one.");
+                    }
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+            
+            // Reset input so the same file can be selected again if needed
+            event.target.value = '';
+        }
+
+        // Initialize App
+        window.onload = checkCameraPermissions;
+    </script>
+</body>
+</html>
